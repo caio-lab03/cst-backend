@@ -1,6 +1,16 @@
 from datetime import datetime
+from enum import Enum
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
+
+
+class StatusCertificacao(str, Enum):
+    """Ciclo de vida da solicitação de certificação em 2 instâncias (projeto-isd.md)."""
+
+    AGUARDANDO_APROVACAO = "aguardando_aprovacao"  # aguarda o formador direto (Instrutor/Supervisor)
+    AGUARDANDO_VALIDACAO = "aguardando_validacao"  # aprovado pelo formador, aguarda a Coordenação
+    EMITIDO = "emitido"  # validado pela Coordenação — certificado real emitido
+    RECUSADO = "recusado"
 
 
 class SubmissaoAvaliacaoRequest(BaseModel):
@@ -42,6 +52,32 @@ class TentativaResponse(BaseModel):
     data_hora: datetime = Field(..., description="Data e hora em que a tentativa foi realizada")
 
 
+class SolicitacaoCertificacaoResponse(BaseModel):
+    """Solicitação de certificação em 2 instâncias: formador aprova, Coordenação valida."""
+
+    id: int = Field(..., description="Identificador da solicitação")
+    usuario_id: int = Field(..., description="ID do usuário que concluiu a trilha")
+    usuario_nome: str = Field(..., description="Nome do usuário certificando")
+    usuario_perfil: str = Field(..., description="Perfil do usuário certificando (instrutor ou facilitador)")
+    modulo_id: int = Field(..., description="Módulo que concluiu a trilha")
+    modulo_titulo: str = Field(..., description="Título do módulo")
+    nota: float = Field(..., description="Nota obtida no módulo culminante")
+    status: StatusCertificacao = Field(..., description="Situação atual da solicitação")
+    criado_em: datetime = Field(..., description="Momento em que a trilha foi concluída")
+    decidido_por_id: Optional[int] = Field(default=None, description="ID de quem tomou a última decisão")
+    decidido_em: Optional[datetime] = Field(default=None, description="Momento da última decisão")
+    certificado: Optional[CertificadoResponse] = Field(
+        default=None, description="Preenchido somente quando o status é 'emitido'"
+    )
+
+
+class DecisaoCertificacaoRequest(BaseModel):
+    """Aprovação/validação ou recusa de uma solicitação de certificação pendente."""
+
+    decisao: str = Field(..., description="'aprovar' ou 'recusar'", examples=["aprovar", "recusar"])
+    motivo: Optional[str] = Field(default=None)
+
+
 class SubmissaoAvaliacaoResponse(BaseModel):
     """Contrato de resposta após o processamento da submissão da avaliação."""
 
@@ -57,7 +93,14 @@ class SubmissaoAvaliacaoResponse(BaseModel):
     mensagem: str = Field(..., description="Mensagem de feedback para o aluno")
     certificado: Optional[CertificadoResponse] = Field(
         default=None,
-        description="Dados do certificado gerado caso o aluno tenha sido aprovado e concluído a trilha formativa",
+        description="Preenchido apenas em casos legados; a emissão real passa pela solicitação de certificação",
+    )
+    solicitacao_certificacao: Optional[SolicitacaoCertificacaoResponse] = Field(
+        default=None,
+        description=(
+            "Criada quando a conclusão da trilha é aprovada — o certificado só é emitido após "
+            "aprovação do formador direto e validação da Coordenação (projeto-isd.md)."
+        ),
     )
 
 

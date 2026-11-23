@@ -1,16 +1,20 @@
-"""Rotas do motor de avaliações, controle de tentativas e certificação."""
-from typing import Any, Dict
+"""Rotas do motor de avaliações, controle de tentativas, tutoria e certificação."""
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from app.api.deps import get_current_user_optional, get_repository
+from app.api.deps import get_current_user, get_current_user_optional, get_repository
+from app.api.routes.usuarios import _PERFIS_VISAO_GLOBAL, _obter_ids_no_escopo, _val
 from app.db.repository import BaseRepository
 from app.schemas.avaliacoes import (
     CertificadoResponse,
+    DecisaoCertificacaoRequest,
     HistoricoAvaliacoesResponse,
+    SolicitacaoCertificacaoResponse,
     SubmissaoAvaliacaoRequest,
     SubmissaoAvaliacaoResponse,
 )
 from app.services.avaliacoes import (
+    decidir_solicitacao_certificacao,
     obter_historico_modulo,
     processar_submissao_avaliacao,
 )
@@ -25,7 +29,8 @@ router = APIRouter()
     description=(
         "Processa a submissão de respostas de um módulo aplicando as regras de negócio do domínio: "
         "controle de no máximo 3 tentativas (HTTP 403 se excedido), corte de 70% para aprovação "
-        "e emissão de certificado com hash SHA-256 válido por 24 meses ao concluir a trilha."
+        "e, ao concluir a trilha, abertura de solicitação de certificação (aprovação do formador "
+        "direto + validação da Coordenação — o certificado só é emitido depois disso)."
     ),
 )
 def submeter_avaliacao(
@@ -33,15 +38,14 @@ def submeter_avaliacao(
     submissao: SubmissaoAvaliacaoRequest,
     finalizar_trilha: bool = Query(
         default=False,
-        description="Se verdadeiro, força a conclusão da trilha formativa neste módulo para demonstrar a emissão do certificado.",
+        description="Se verdadeiro, força a conclusão da trilha formativa neste módulo para demonstrar a abertura da solicitação de certificação.",
     ),
-    current_user: Dict[str, Any] = Depends(get_current_user_optional),
+    current_user: Dict[str, Any] = Depends(get_current_user),
     repo: BaseRepository = Depends(get_repository),
 ) -> SubmissaoAvaliacaoResponse:
     return processar_submissao_avaliacao(
         repo=repo,
-        cpf=current_user["cpf"],
-        aluno_nome=current_user["nome"],
+        usuario=current_user,
         modulo_id=modulo_id,
         submissao=submissao,
         finalizar_trilha=finalizar_trilha,
@@ -67,21 +71,98 @@ def consultar_tentativas(
 
 
 @router.post(
-    "/{modulo_id}/liberar-tutoria",
+    "/{modulo_id}/liberar-tutoria/{usuario_id}",
     summary="Liberar Tentativas pela Tutoria",
-    description="Endpoint administrativo para a tutoria pedagógica desbloquear novas tentativas para um aluno.",
+    description=(
+        "Desbloqueia novas tentativas de um aluno sob tutoria. Restrito ao formador direto "
+        "(Instrutor/Supervisor responsável) ou a Gestor/Coordenador/Secretário."
+    ),
 )
 def liberar_tentativas_tutoria(
     modulo_id: int,
-    current_user: Dict[str, Any] = Depends(get_current_user_optional),
+    usuario_id: int,
+    current_user: Dict[str, Any] = Depends(get_current_user),
     repo: BaseRepository = Depends(get_repository),
 ) -> Dict[str, Any]:
-    repo.liberar_tentativas_tutoria(cpf=current_user["cpf"], modulo_id=modulo_id)
+    alvo = repo.get_user_by_id(usuario_id)
+    if not alvo:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Usuário não encontrado.")
+
+    decisor_perfil = _val(current_user.get("perfil", ""))
+    if decisor_perfil not in _PERFIS_VISAO_GLOBAL and alvo.get("responsavel_id") != current_user["id"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Sem permissão para liberar tentativas deste usuário.",
+        )
+
+    repo.liberar_tentativas_tutoria(cpf=alvo["cpf"], modulo_id=modulo_id)
     return {
-        "mensagem": f"Tentativas do módulo {modulo_id} foram liberadas com sucesso pela tutoria para o CPF {current_user['cpf']}.",
+        "mensagem": f"Tentativas do módulo {modulo_id} foram liberadas com sucesso pela tutoria para {alvo['nome']}.",
         "modulo_id": modulo_id,
+        "usuario_id": usuario_id,
         "limite_disponivel": 3,
     }
+
+
+@router.get(
+    "/certificacoes/minhas",
+    response_model=List[SolicitacaoCertificacaoResponse],
+    summary="Minhas Solicitações de Certificação",
+    description="Lista as solicitações de certificação do próprio usuário autenticado, com o status atual.",
+)
+def listar_minhas_solicitacoes(
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    repo: BaseRepository = Depends(get_repository),
+) -> List[SolicitacaoCertificacaoResponse]:
+    solicitacoes = repo.list_solicitacoes_certificacao(filtro_ids=[current_user["id"]])
+    return [SolicitacaoCertificacaoResponse(**s) for s in solicitacoes]
+
+
+@router.get(
+    "/certificacoes/pendentes",
+    response_model=List[SolicitacaoCertificacaoResponse],
+    summary="Solicitações de Certificação Pendentes no Escopo",
+    description=(
+        "Lista solicitações de certificação aguardando decisão dentro do escopo hierárquico do "
+        "usuário logado (formador direto vê 'aguardando_aprovacao'; Gestor/Coordenador/Secretário "
+        "veem ambas as etapas)."
+    ),
+)
+def listar_solicitacoes_pendentes(
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    repo: BaseRepository = Depends(get_repository),
+) -> List[SolicitacaoCertificacaoResponse]:
+    escopo_ids = _obter_ids_no_escopo(current_user, repo)
+    todas = repo.list_solicitacoes_certificacao(filtro_ids=escopo_ids)
+    pendentes = [s for s in todas if s["status"] in ("aguardando_aprovacao", "aguardando_validacao")]
+    return [SolicitacaoCertificacaoResponse(**s) for s in pendentes]
+
+
+@router.post(
+    "/certificacoes/{solicitacao_id}/decisao",
+    response_model=SolicitacaoCertificacaoResponse,
+    summary="Decidir Solicitação de Certificação",
+    description=(
+        "Aprova ou recusa uma solicitação de certificação na etapa em que ela estiver: o formador "
+        "direto decide a 1ª instância (aguardando_aprovacao); a Coordenação decide a 2ª instância "
+        "(aguardando_validacao) — só aí o certificado é de fato emitido."
+    ),
+)
+def decidir_certificacao(
+    solicitacao_id: int,
+    dados: DecisaoCertificacaoRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    repo: BaseRepository = Depends(get_repository),
+) -> SolicitacaoCertificacaoResponse:
+    acao = dados.decisao.strip().lower()
+    if acao not in ("aprovar", "recusar"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Decisão inválida. Utilize 'aprovar' ou 'recusar'.")
+    return decidir_solicitacao_certificacao(
+        repo=repo,
+        solicitacao_id=solicitacao_id,
+        decisor=current_user,
+        aprovado=(acao == "aprovar"),
+    )
 
 
 @router.get(

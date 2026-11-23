@@ -229,6 +229,46 @@ class BaseRepository(ABC):
         """Permite que a tutoria desbloqueie novas tentativas para o aluno."""
         pass
 
+    # Solicitações de Certificação (aprovação em 2 instâncias — projeto-isd.md)
+    @abstractmethod
+    def criar_solicitacao_certificacao(
+        self,
+        usuario_id: int,
+        usuario_nome: str,
+        usuario_perfil: str,
+        responsavel_id: Optional[int],
+        modulo_id: int,
+        modulo_titulo: str,
+        nota: float,
+    ) -> Dict[str, Any]:
+        """Cria uma solicitação de certificação aguardando aprovação do formador direto."""
+        pass
+
+    @abstractmethod
+    def get_solicitacao_certificacao_by_id(self, solicitacao_id: int) -> Optional[Dict[str, Any]]:
+        """Busca uma solicitação de certificação pelo ID."""
+        pass
+
+    @abstractmethod
+    def list_solicitacoes_certificacao(
+        self,
+        filtro_ids: Optional[List[int]] = None,
+        status: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Lista solicitações de certificação, opcionalmente filtradas por escopo e status."""
+        pass
+
+    @abstractmethod
+    def decidir_solicitacao_certificacao(
+        self,
+        solicitacao_id: int,
+        novo_status: str,
+        decisor_id: int,
+        certificado: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Atualiza o status de uma solicitação de certificação (aprovação/validação/recusa)."""
+        pass
+
 
 class InMemoryMockRepository(BaseRepository):
     """Implementação em memória (Mock) para desenvolvimento e testes desacoplados."""
@@ -243,8 +283,10 @@ class InMemoryMockRepository(BaseRepository):
         self.materiais: List[Dict[str, Any]] = []
         self.tentativas: Dict[str, List[Dict[str, Any]]] = {}  # key: f"{cpf}:{modulo_id}"
         self.certificados: Dict[str, Dict[str, Any]] = {}  # key: codigo_validacao
+        self.solicitacoes_certificacao: Dict[int, Dict[str, Any]] = {}  # id -> solicitação
         self._user_id_seq = 1
         self._convite_id_seq = 1
+        self._solicitacao_id_seq = 1
         self._seed_mock_data()
 
     def _seed_mock_data(self) -> None:
@@ -1234,6 +1276,73 @@ class InMemoryMockRepository(BaseRepository):
         key = f"{clean}:{modulo_id}"
         if key in self.tentativas:
             self.tentativas[key] = []
+
+    # --- Implementações de Solicitações de Certificação ---
+
+    def criar_solicitacao_certificacao(
+        self,
+        usuario_id: int,
+        usuario_nome: str,
+        usuario_perfil: str,
+        responsavel_id: Optional[int],
+        modulo_id: int,
+        modulo_titulo: str,
+        nota: float,
+    ) -> Dict[str, Any]:
+        solicitacao = {
+            "id": self._solicitacao_id_seq,
+            "usuario_id": usuario_id,
+            "usuario_nome": usuario_nome,
+            "usuario_perfil": usuario_perfil,
+            "responsavel_id": responsavel_id,
+            "modulo_id": modulo_id,
+            "modulo_titulo": modulo_titulo,
+            "nota": nota,
+            "status": "aguardando_aprovacao",
+            "criado_em": datetime.now(timezone.utc),
+            "decidido_por_id": None,
+            "decidido_em": None,
+            "certificado": None,
+        }
+        self.solicitacoes_certificacao[solicitacao["id"]] = solicitacao
+        self._solicitacao_id_seq += 1
+        return deepcopy(solicitacao)
+
+    def get_solicitacao_certificacao_by_id(self, solicitacao_id: int) -> Optional[Dict[str, Any]]:
+        sol = self.solicitacoes_certificacao.get(solicitacao_id)
+        return deepcopy(sol) if sol else None
+
+    def list_solicitacoes_certificacao(
+        self,
+        filtro_ids: Optional[List[int]] = None,
+        status: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        resultado = []
+        for sol in self.solicitacoes_certificacao.values():
+            if filtro_ids is not None and sol["usuario_id"] not in filtro_ids:
+                continue
+            if status is not None and sol["status"] != status:
+                continue
+            resultado.append(deepcopy(sol))
+        resultado.sort(key=lambda s: s["criado_em"], reverse=True)
+        return resultado
+
+    def decidir_solicitacao_certificacao(
+        self,
+        solicitacao_id: int,
+        novo_status: str,
+        decisor_id: int,
+        certificado: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        sol = self.solicitacoes_certificacao.get(solicitacao_id)
+        if not sol:
+            return None
+        sol["status"] = novo_status
+        sol["decidido_por_id"] = decisor_id
+        sol["decidido_em"] = datetime.now(timezone.utc)
+        if certificado is not None:
+            sol["certificado"] = certificado
+        return deepcopy(sol)
 
 
 # Instância singleton do repositório em memória

@@ -6,6 +6,7 @@ from app.db.repository import BaseRepository
 from app.schemas.avaliacoes import (
     CertificadoResponse,
     HistoricoAvaliacoesResponse,
+    SolicitacaoCertificacaoResponse,
     SubmissaoAvaliacaoRequest,
     SubmissaoAvaliacaoResponse,
     TentativaResponse,
@@ -17,8 +18,7 @@ NOTA_MINIMA_APROVACAO = 70.0
 
 def processar_submissao_avaliacao(
     repo: BaseRepository,
-    cpf: str,
-    aluno_nome: str,
+    usuario: Dict[str, Any],
     modulo_id: int,
     submissao: SubmissaoAvaliacaoRequest,
     finalizar_trilha: bool = False,
@@ -35,6 +35,9 @@ def processar_submissao_avaliacao(
        trilha (ou solicitado via parâmetro), gera certificado com hash único SHA-256
        válido por 24 meses.
     """
+    cpf = usuario["cpf"]
+    aluno_nome = usuario["nome"]
+
     # 1. Verifica existência do módulo
     modulo = repo.get_modulo_by_id(modulo_id)
     if not modulo:
@@ -76,34 +79,33 @@ def processar_submissao_avaliacao(
     tentativa_numero = tentativa_registrada["numero"]
     tentativas_restantes = max(0, LIMITE_TENTATIVAS - tentativa_numero)
 
-    # 4. Verificação de conclusão de trilha e emissão de certificado
+    # 4. Verificação de conclusão de trilha — gera solicitação de certificação
+    # (NÃO emite na hora: precisa da aprovação do formador direto e da
+    # validação da Coordenação antes de o certificado existir de fato).
     conclui_modulo_culminante = bool(modulo.get("conclui_trilha", False))
     concluiu_trilha = aprovado and (conclui_modulo_culminante or finalizar_trilha)
 
     certificado_response: Optional[CertificadoResponse] = None
+    solicitacao_response: Optional[SolicitacaoCertificacaoResponse] = None
 
     if concluiu_trilha:
-        titulo_cert = f"Certificação Profissional: Formação em Atenção Primária à Saúde - {modulo['titulo']}"
-        dados_cert = repo.emitir_certificado(
-            cpf=cpf,
+        perfil_raw = usuario.get("perfil")
+        perfil_str = str(perfil_raw.value if hasattr(perfil_raw, "value") else perfil_raw).lower()
+        solicitacao = repo.criar_solicitacao_certificacao(
+            usuario_id=usuario["id"],
+            usuario_nome=aluno_nome,
+            usuario_perfil=perfil_str,
+            responsavel_id=usuario.get("responsavel_id"),
             modulo_id=modulo_id,
-            titulo=titulo_cert,
-            aluno_nome=aluno_nome,
+            modulo_titulo=modulo["titulo"],
+            nota=nota,
         )
-        certificado_response = CertificadoResponse(
-            codigo_validacao=dados_cert["codigo_validacao"],
-            titulo=dados_cert["titulo"],
-            aluno_cpf=dados_cert["aluno_cpf"],
-            aluno_nome=dados_cert["aluno_nome"],
-            data_emissao=dados_cert["data_emissao"],
-            data_validade=dados_cert["data_validade"],
-            valido_por_meses=dados_cert["valido_por_meses"],
-            link_autenticidade=dados_cert["link_autenticidade"],
-        )
+        solicitacao_response = SolicitacaoCertificacaoResponse(**solicitacao)
         mensagem = (
             f"Parabéns, {aluno_nome}! Você obteve nota {nota:.1f}% (mínimo de {NOTA_MINIMA_APROVACAO}%) "
             f"na tentativa {tentativa_numero}/{LIMITE_TENTATIVAS} e concluiu a trilha formativa. "
-            f"Seu certificado foi emitido com sucesso e tem validade de 24 meses."
+            "Sua certificação foi enviada para aprovação — o certificado é emitido após a aprovação "
+            "do seu formador direto e a validação da Coordenação."
         )
     elif aprovado:
         mensagem = (
@@ -134,7 +136,74 @@ def processar_submissao_avaliacao(
         concluiu_trilha=concluiu_trilha,
         mensagem=mensagem,
         certificado=certificado_response,
+        solicitacao_certificacao=solicitacao_response,
     )
+
+
+_PERFIS_VALIDACAO = ["gestor", "coordenador", "secretario"]
+
+
+def decidir_solicitacao_certificacao(
+    repo: BaseRepository,
+    solicitacao_id: int,
+    decisor: Dict[str, Any],
+    aprovado: bool,
+) -> SolicitacaoCertificacaoResponse:
+    """Aplica a aprovação em 2 instâncias da certificação (projeto-isd.md):
+
+    1ª instância (aguardando_aprovacao): o formador direto decide — Instrutor
+    para Facilitador, Supervisor para Instrutor (Gestor/Coordenador/Secretário
+    podem substituir, por terem visão global).
+    2ª instância (aguardando_validacao): só a Coordenação (Gestor, Coordenador
+    ou Secretário) valida — e é aí que o certificado é de fato emitido.
+    """
+    sol = repo.get_solicitacao_certificacao_by_id(solicitacao_id)
+    if not sol:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Solicitação de certificação não encontrada.")
+    if sol["status"] not in ("aguardando_aprovacao", "aguardando_validacao"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Esta solicitação já foi decidida.")
+
+    decisor_id = decisor["id"]
+    perfil_raw = decisor.get("perfil")
+    decisor_perfil = str(perfil_raw.value if hasattr(perfil_raw, "value") else perfil_raw).lower()
+
+    if sol["status"] == "aguardando_aprovacao":
+        formador_direto = decisor_id == sol.get("responsavel_id") and (
+            (sol["usuario_perfil"] == "facilitador" and decisor_perfil == "instrutor")
+            or (sol["usuario_perfil"] == "instrutor" and decisor_perfil == "supervisor")
+        )
+        if not (formador_direto or decisor_perfil in _PERFIS_VALIDACAO):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Sem permissão hierárquica para decidir sobre esta certificação.",
+            )
+        novo_status = "aguardando_validacao" if aprovado else "recusado"
+        atualizado = repo.decidir_solicitacao_certificacao(solicitacao_id, novo_status, decisor_id)
+        assert atualizado is not None  # a solicitação existe — buscada no topo da função
+        return SolicitacaoCertificacaoResponse(**atualizado)
+
+    # status == "aguardando_validacao": só a Coordenação valida
+    if decisor_perfil not in _PERFIS_VALIDACAO:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Apenas Gestor, Coordenador ou Secretário podem validar a certificação.",
+        )
+    if not aprovado:
+        atualizado = repo.decidir_solicitacao_certificacao(solicitacao_id, "recusado", decisor_id)
+        assert atualizado is not None
+        return SolicitacaoCertificacaoResponse(**atualizado)
+
+    usuario = repo.get_user_by_id(sol["usuario_id"])
+    titulo_cert = f"Certificação Profissional: Formação em Atenção Primária à Saúde - {sol['modulo_titulo']}"
+    dados_cert = repo.emitir_certificado(
+        cpf=usuario["cpf"],
+        modulo_id=sol["modulo_id"],
+        titulo=titulo_cert,
+        aluno_nome=sol["usuario_nome"],
+    )
+    atualizado = repo.decidir_solicitacao_certificacao(solicitacao_id, "emitido", decisor_id, certificado=dados_cert)
+    assert atualizado is not None
+    return SolicitacaoCertificacaoResponse(**atualizado)
 
 
 def obter_historico_modulo(

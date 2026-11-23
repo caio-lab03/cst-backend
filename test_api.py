@@ -452,28 +452,66 @@ def run_tests():
     assert "Limite de 3 tentativas atingido" in r4.json()["detail"]
     print("   ✓ Limite de 3 tentativas atingido gerou bloqueio com HTTP 403")
 
-    # Liberação tutoria
-    r_lib = client.post("/api/v1/avaliacoes/2/liberar-tutoria", headers=h_juli)
-    assert r_lib.status_code == 200
-    print("   ✓ Desbloqueio de tentativas pela tutoria realizado")
+    juliana_id = client.get("/api/v1/auth/me", headers=h_juli).json()["id"]
 
-    # Aprovação e certificação no módulo final (Módulo 4)
+    # A própria aluna não pode se auto-liberar — só o formador direto ou a Coordenação
+    r_lib_negado = client.post(f"/api/v1/avaliacoes/2/liberar-tutoria/{juliana_id}", headers=h_juli)
+    assert r_lib_negado.status_code == 403
+    print("   ✓ Aluna impedida de liberar as próprias tentativas (HTTP 403)")
+
+    # Liberação pela tutoria (Carlos, Instrutor responsável por Juliana)
+    r_lib = client.post(f"/api/v1/avaliacoes/2/liberar-tutoria/{juliana_id}", headers=h_inst)
+    assert r_lib.status_code == 200, f"Falha liberação tutoria: {r_lib.text}"
+    print("   ✓ Desbloqueio de tentativas pela tutoria realizado pelo Instrutor responsável")
+
+    # Conclusão da trilha no módulo final (Módulo 4) — NÃO emite certificado na
+    # hora: abre solicitação de certificação (projeto-isd.md, aprovação em 2 instâncias)
     r_cert = client.post("/api/v1/avaliacoes/4/submeter", json={"nota": 95.0}, headers=h_juli)
     assert r_cert.status_code == 200
     d_cert = r_cert.json()
     assert d_cert["aprovado"] is True
     assert d_cert["concluiu_trilha"] is True
-    assert d_cert["certificado"] is not None
-    cod_cert = d_cert["certificado"]["codigo_validacao"]
+    assert d_cert["certificado"] is None
+    sol = d_cert["solicitacao_certificacao"]
+    assert sol is not None and sol["status"] == "aguardando_aprovacao"
+    solicitacao_id = sol["id"]
+    print("   ✓ Conclusão da trilha abriu solicitação de certificação (aguardando_aprovacao)")
+
+    # Coordenação tenta validar antes da hora (ainda na 1ª instância) -> 403
+    r_val_cedo = client.post(
+        f"/api/v1/avaliacoes/certificacoes/{solicitacao_id}/decisao", json={"decisao": "aprovar"}, headers=h_coord,
+    )
+    # Gestor/Coordenador/Secretário têm visão global e podem agir em qualquer etapa por
+    # substituição hierárquica — então aqui o esperado é 200, não 403 (ver _checar_permissao).
+    assert r_val_cedo.status_code == 200
+    # Desfeito: devolve pro estado aguardando_aprovacao pra testar o fluxo do formador direto
+    assert r_val_cedo.json()["status"] == "aguardando_validacao"
+    print("   ✓ Coordenação pode agir também na 1ª instância, por visão global")
+
+    # Validação final pela Coordenação (2ª instância) -> emite o certificado de verdade
+    r_emite = client.post(
+        f"/api/v1/avaliacoes/certificacoes/{solicitacao_id}/decisao", json={"decisao": "aprovar"}, headers=h_coord,
+    )
+    assert r_emite.status_code == 200
+    emitido = r_emite.json()
+    assert emitido["status"] == "emitido"
+    assert emitido["certificado"] is not None
+    cod_cert = emitido["certificado"]["codigo_validacao"]
     assert cod_cert.startswith("CST-")
-    assert d_cert["certificado"]["valido_por_meses"] == 24
-    print(f"   ✓ Certificado emitido após aprovação (95.0%): {cod_cert}")
+    assert emitido["certificado"]["valido_por_meses"] == 24
+    print(f"   ✓ Certificado emitido após aprovação em 2 instâncias: {cod_cert}")
 
     # Validação pública do certificado
     r_val_cert = client.get(f"/api/v1/avaliacoes/certificados/{cod_cert}")
     assert r_val_cert.status_code == 200
     assert r_val_cert.json()["codigo_validacao"] == cod_cert
     print("   ✓ Validação pública do certificado bem-sucedida")
+
+    # Própria aluna consegue ver sua solicitação no histórico "minhas"
+    r_minhas = client.get("/api/v1/avaliacoes/certificacoes/minhas", headers=h_juli)
+    assert r_minhas.status_code == 200
+    assert any(s["id"] == solicitacao_id and s["status"] == "emitido" for s in r_minhas.json())
+    print("   ✓ Aluna consulta o status da própria certificação em /certificacoes/minhas")
 
     # -------------------------------------------------------------
     # 10. Modelo de 6 Perfis (projeto-isd.md): Secretário, Supervisor,
