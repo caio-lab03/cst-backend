@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     API_V1_STR: str = "/api/v1"
     SECRET_KEY: str = "sua_chave_secreta_super_segura_aqui_para_desenvolvimento"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 24 horas
-    DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/cst_health_db"
+    DATABASE_URL: str = "postgresql+psycopg://postgres:postgres@localhost:5432/cst_health_db"
     FRONTEND_CORS_ORIGINS: Union[List[str], str] = [
         "*",
         "http://localhost:3000",
