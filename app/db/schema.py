@@ -177,4 +177,8 @@ solicitacoes_certificacao = Table(
     ),
 )
 
-engine = create_engine(settings.DATABASE_URL, pool_pre_ping=True)
+engine = create_engine(
+    settings.DATABASE_URL,
+    pool_pre_ping=True,
+    connect_args={"connect_timeout": 5},  # falha rápido em vez de travar a rota se a rede/porta estiver bloqueada
+)

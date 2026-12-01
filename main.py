@@ -1,8 +1,13 @@
-from fastapi import FastAPI
+import logging
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api import api_router
 from app.core.config import settings
+
+logger = logging.getLogger("uvicorn.error")
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -12,6 +17,15 @@ app = FastAPI(
     docs_url="/docs",
     redoc_url="/redoc",
 )
+
+
+@app.exception_handler(Exception)
+async def tratador_excecao_nao_tratada(request: Request, exc: Exception) -> JSONResponse:
+    """Garante que toda resposta é JSON — sem isso, um erro não tratado (ex: falha de
+    conexão com o banco) volta como texto puro e quebra qualquer cliente que espera JSON.
+    """
+    logger.exception("Erro não tratado em %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"detail": "Erro interno do servidor. Tente novamente em instantes."})
 
 # Configuração flexível de CORS para testes locais e deploy no Render
 cors_origins = [str(origin).rstrip("/") for origin in settings.FRONTEND_CORS_ORIGINS] if settings.FRONTEND_CORS_ORIGINS else ["*"]

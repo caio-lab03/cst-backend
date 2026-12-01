@@ -20,6 +20,13 @@ Valida todos os fluxos:
 """
 from fastapi.testclient import TestClient
 from main import app
+from app.api.deps import get_repository
+from app.db.repository import in_memory_repository
+
+# A suíte roda contra o mock em memória (instância única, estado persiste entre
+# requisições) — rápida, isolada e sem depender do Postgres/Supabase real, que
+# é o que get_repository() injeta em produção.
+app.dependency_overrides[get_repository] = lambda: in_memory_repository
 
 client = TestClient(app)
 

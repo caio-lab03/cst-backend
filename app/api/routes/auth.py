@@ -1,8 +1,11 @@
 """Rotas de autenticação e recuperação de credenciais."""
 from typing import Any, Dict
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.api.deps import get_current_user, get_repository
+from app.core.config import settings
+from app.core.email import enviar_redefinicao_senha
+from app.core.rate_limit import checar_limite
 from app.core.security import create_access_token, get_password_hash, verify_password
 from app.db.repository import BaseRepository
 from app.schemas.auth import (
@@ -26,8 +29,12 @@ router = APIRouter()
 )
 def login(
     login_data: LoginRequest,
+    request: Request,
     repo: BaseRepository = Depends(get_repository),
 ) -> TokenResponse:
+    ip = request.client.host if request.client else "desconhecido"
+    checar_limite(f"login:{ip}:{login_data.email.lower()}", max_tentativas=5, janela_segundos=60)
+
     user = repo.get_user_by_email(login_data.email)
     if not user:
         raise HTTPException(
@@ -144,17 +151,26 @@ def obter_usuario_logado(
 )
 def esqueci_senha(
     dados: EsqueciSenhaRequest,
+    request: Request,
     repo: BaseRepository = Depends(get_repository),
 ) -> Dict[str, Any]:
+    ip = request.client.host if request.client else "desconhecido"
+    checar_limite(f"esqueci-senha:{ip}:{dados.email.lower()}", max_tentativas=3, janela_segundos=300)
+
     user = repo.get_user_by_email(dados.email)
     token_gerado = None
+    email_enviado = False
     if user:
         token_gerado = repo.create_password_reset_token(dados.email)
+        email_enviado = enviar_redefinicao_senha(
+            dados.email, f"{settings.FRONTEND_URL}/redefinir-senha/{token_gerado}"
+        )
 
     return {
         "mensagem": "Se o e-mail informado estiver cadastrado em nossa base, você receberá um link com as instruções para redefinição de senha.",
-        # Em ambiente de desenvolvimento e testes, expomos o token para facilitar o fluxo automatizado
-        "token_debug": token_gerado,
+        # Só expõe o token quando não há envio real de e-mail (fallback de dev/teste);
+        # com Resend configurado, o token nunca aparece na resposta da API.
+        "token_debug": None if email_enviado else token_gerado,
     }
 
 

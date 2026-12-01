@@ -4,6 +4,8 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.deps import get_current_user, get_repository, require_roles
+from app.core.config import settings
+from app.core.email import enviar_convite
 from app.db.repository import BaseRepository
 from app.schemas.usuarios import (
     ConviteCriarRequest,
@@ -126,6 +128,10 @@ def criar_convite(
     dados_convite["criado_por_id"] = current_user["id"]
 
     novo_convite = repo.create_convite(dados_convite)
+    enviar_convite(
+        novo_convite["email"], novo_convite["nome"], alvo_perfil,
+        f"{settings.FRONTEND_URL}{novo_convite['link_cadastro']}",
+    )
     return ConviteResponse(**novo_convite)
 
 
@@ -149,6 +155,10 @@ def importar_convites(
             dados = item.model_dump()
             dados["criado_por_id"] = current_user["id"]
             convite = repo.create_convite(dados)
+            enviar_convite(
+                convite["email"], convite["nome"], _val(convite["perfil"]),
+                f"{settings.FRONTEND_URL}{convite['link_cadastro']}",
+            )
             criados.append(ConviteResponse(**convite))
         except Exception as e:
             erros.append(f"Erro ao convidar {item.nome} ({item.cpf}): {str(e)}")

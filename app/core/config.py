@@ -12,6 +12,15 @@ class Settings(BaseSettings):
     SECRET_KEY: str = "sua_chave_secreta_super_segura_aqui_para_desenvolvimento"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 24 horas
     DATABASE_URL: str = "postgresql+psycopg://postgres:postgres@localhost:5432/cst_health_db"
+    # true = usa o InMemoryMockRepository em vez do Postgres (dev local sem acesso de rede ao Supabase).
+    USE_MOCK_REPOSITORY: bool = False
+
+    # E-mail transacional (Resend) — convites e redefinição de senha.
+    # Vazio = não envia e-mail de verdade (fallback de dev: token/link só na resposta da API).
+    RESEND_API_KEY: str = ""
+    EMAIL_FROM: str = "Plataforma CST <onboarding@resend.dev>"
+    FRONTEND_URL: str = "http://localhost:3000"
+
     FRONTEND_CORS_ORIGINS: Union[List[str], str] = [
         "*",
         "http://localhost:3000",

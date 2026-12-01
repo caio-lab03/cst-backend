@@ -5,13 +5,29 @@ InMemoryMockRepository com suporte a RBAC, controle de convites e recuperação 
 """
 from abc import ABC, abstractmethod
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 from typing import Any, Dict, List, Optional
 import unicodedata
 import uuid
 
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
 from app.core.security import get_password_hash
+from app.db.schema import (
+    certificados,
+    convites,
+    engine,
+    eventos_agenda,
+    materiais,
+    modulos,
+    password_reset_tokens,
+    progresso_usuario_modulo,
+    solicitacoes_certificacao,
+    tentativas,
+    usuarios,
+)
 from app.schemas.agenda import EventoAgenda
 from app.schemas.dashboard import DashboardResponse, EncontroResumo, ModuloResumo
 from app.schemas.materiais import MaterialResponse, TipoMaterial
@@ -32,6 +48,18 @@ def _clean_cpf(cpf: str) -> str:
 def _clean_email(email: str) -> str:
     """Normaliza o e-mail em minúsculas e sem espaços."""
     return email.strip().lower()
+
+
+def _val(value: Any) -> Any:
+    """Normaliza um Enum (ou já-string) pro valor cru gravado nas colunas VARCHAR."""
+    return value.value if hasattr(value, "value") else value
+
+
+def _parse_date(value: Any) -> Optional[date]:
+    """Aceita 'AAAA-MM-DD' (vindo dos schemas, tipados como str) ou já um date."""
+    if value is None or isinstance(value, date):
+        return value
+    return datetime.strptime(value, "%Y-%m-%d").date()
 
 
 class BaseRepository(ABC):
@@ -1345,5 +1373,683 @@ class InMemoryMockRepository(BaseRepository):
         return deepcopy(sol)
 
 
+class PostgresRepository(BaseRepository):
+    """Implementação real contra o Postgres (Supabase), via SQLAlchemy Core.
+
+    Stateless: cada método abre sua própria conexão/transação no `engine` de
+    app/db/schema.py. Os dicts devolvidos espelham exatamente o formato de
+    InMemoryMockRepository (mesmas chaves, incluindo as derivadas por JOIN
+    como responsavel_nome/progresso_modulos/usuario_nome), porque é esse o
+    contrato que routes/ e services/ já esperam.
+    """
+
+    # --- Usuários ---
+
+    def _build_usuario_dict(self, conn, row) -> Dict[str, Any]:
+        d = dict(row)
+        responsavel_nome = None
+        if d.get("responsavel_id") is not None:
+            responsavel_nome = conn.execute(
+                select(usuarios.c.nome).where(usuarios.c.id == d["responsavel_id"])
+            ).scalar_one_or_none()
+        d["responsavel_nome"] = responsavel_nome
+        d["progresso_modulos"] = dict(
+            conn.execute(
+                select(progresso_usuario_modulo.c.modulo_id, progresso_usuario_modulo.c.percentual)
+                .where(progresso_usuario_modulo.c.usuario_id == d["id"])
+            ).all()
+        )
+        if d.get("data_nascimento") is not None:
+            d["data_nascimento"] = d["data_nascimento"].isoformat()
+        return d
+
+    def get_user_by_cpf(self, cpf: str) -> Optional[Dict[str, Any]]:
+        clean = _clean_cpf(cpf)
+        with engine.connect() as conn:
+            row = conn.execute(select(usuarios).where(usuarios.c.cpf == clean)).mappings().first()
+            return self._build_usuario_dict(conn, row) if row else None
+
+    def get_user_by_id(self, user_id: int) -> Optional[Dict[str, Any]]:
+        with engine.connect() as conn:
+            row = conn.execute(select(usuarios).where(usuarios.c.id == user_id)).mappings().first()
+            return self._build_usuario_dict(conn, row) if row else None
+
+    def get_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        clean = _clean_email(email)
+        with engine.connect() as conn:
+            row = conn.execute(select(usuarios).where(func.lower(usuarios.c.email) == clean)).mappings().first()
+            return self._build_usuario_dict(conn, row) if row else None
+
+    def create_user(self, user_data: Dict[str, Any]) -> Dict[str, Any]:
+        cpf = _clean_cpf(user_data["cpf"])
+        now = datetime.now(timezone.utc)
+        valores = {
+            "cpf": cpf,
+            "nome": user_data["nome"],
+            "email": user_data["email"],
+            "senha_hash": get_password_hash(user_data["senha"]),
+            "perfil": _val(user_data.get("perfil", PerfilUsuario.FACILITADOR)),
+            "etapa_instrutor": _val(user_data.get("etapa_instrutor")),
+            "status": _val(user_data.get("status", StatusUsuario.ATIVO)),
+            "curso_id": user_data.get("curso_id", 1),
+            "responsavel_id": user_data.get("responsavel_id"),
+            "telefone": user_data.get("telefone"),
+            "data_nascimento": _parse_date(user_data.get("data_nascimento")),
+            "instituicao": user_data.get("instituicao"),
+            "formacao": user_data.get("formacao"),
+            "municipio_uf": user_data.get("municipio_uf"),
+            "tempo_graduacao_anos": user_data.get("tempo_graduacao_anos"),
+            "tempo_experiencia_infantil_anos": user_data.get("tempo_experiencia_infantil_anos"),
+            "escolaridade": _val(user_data.get("escolaridade")),
+            "qual_graduacao": user_data.get("qual_graduacao"),
+            "aceitou_termo_lgpd": user_data.get("aceitou_termo_lgpd", False),
+            "profissao": user_data.get("profissao", "Profissional de Saúde"),
+            "criado_em": now,
+        }
+        with engine.begin() as conn:
+            new_id = conn.execute(usuarios.insert().returning(usuarios.c.id), valores).scalar_one()
+            row = conn.execute(select(usuarios).where(usuarios.c.id == new_id)).mappings().one()
+            return self._build_usuario_dict(conn, row)
+
+    def list_usuarios(
+        self,
+        filtro_ids: Optional[List[int]] = None,
+        status: Optional[StatusUsuario] = None,
+        curso_id: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        stmt = select(usuarios)
+        if filtro_ids is not None:
+            stmt = stmt.where(usuarios.c.id.in_(filtro_ids))
+        if status is not None:
+            stmt = stmt.where(usuarios.c.status == _val(status))
+        if curso_id is not None:
+            stmt = stmt.where(usuarios.c.curso_id == curso_id)
+        stmt = stmt.order_by(usuarios.c.id)
+        with engine.connect() as conn:
+            rows = conn.execute(stmt).mappings().all()
+            return [self._build_usuario_dict(conn, r) for r in rows]
+
+    def get_usuarios_subordinados(self, usuario_id: int) -> List[Dict[str, Any]]:
+        with engine.connect() as conn:
+            rows = conn.execute(select(usuarios).where(usuarios.c.responsavel_id == usuario_id)).mappings().all()
+            return [self._build_usuario_dict(conn, r) for r in rows]
+
+    def update_usuario_status(
+        self,
+        usuario_id: int,
+        novo_status: StatusUsuario,
+        motivo: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        # motivo não é persistido: nenhum schema de resposta o expõe (idem no mock,
+        # onde "motivo_status" também nunca é lido de volta por ninguém).
+        with engine.begin() as conn:
+            result = conn.execute(
+                update(usuarios).where(usuarios.c.id == usuario_id).values(status=_val(novo_status))
+            )
+            if result.rowcount == 0:
+                return None
+            row = conn.execute(select(usuarios).where(usuarios.c.id == usuario_id)).mappings().one()
+            return self._build_usuario_dict(conn, row)
+
+    def update_usuario_perfil(
+        self,
+        usuario_id: int,
+        update_data: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        with engine.begin() as conn:
+            existe = conn.execute(select(usuarios.c.id).where(usuarios.c.id == usuario_id)).first()
+            if not existe:
+                return None
+
+            valores: Dict[str, Any] = {}
+            for field, value in update_data.items():
+                if value is None or field == "id":
+                    continue
+                if field == "senha":
+                    valores["senha_hash"] = get_password_hash(value)
+                elif field == "cpf":
+                    valores["cpf"] = _clean_cpf(value)
+                elif field == "data_nascimento":
+                    valores["data_nascimento"] = _parse_date(value)
+                elif field == "escolaridade":
+                    valores["escolaridade"] = _val(value)
+                else:
+                    valores[field] = value
+
+            if valores:
+                conn.execute(update(usuarios).where(usuarios.c.id == usuario_id).values(**valores))
+
+            row = conn.execute(select(usuarios).where(usuarios.c.id == usuario_id)).mappings().one()
+            return self._build_usuario_dict(conn, row)
+
+    # --- Convites ---
+
+    def _convite_row_to_dict(self, row) -> Dict[str, Any]:
+        d = dict(row)
+        d["link_cadastro"] = f"/convite/{d['token']}"
+        return d
+
+    def _expirar_convites_vencidos(self, conn) -> None:
+        conn.execute(
+            update(convites)
+            .where(convites.c.status == _val(StatusConvite.ENVIADO))
+            .where(convites.c.expira_em < func.now())
+            .values(status=_val(StatusConvite.EXPIRADO))
+        )
+
+    def create_convite(self, convite_data: Dict[str, Any]) -> Dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        token = convite_data.get("token") or f"convite-{uuid.uuid4().hex[:16]}"
+        valores = {
+            "token": token,
+            "nome": convite_data["nome"],
+            "email": _clean_email(convite_data["email"]),
+            "cpf": _clean_cpf(convite_data["cpf"]),
+            "perfil": _val(convite_data["perfil"]),
+            "curso_id": convite_data.get("curso_id", 1),
+            "responsavel_id": convite_data.get("responsavel_id"),
+            "criado_por_id": convite_data.get("criado_por_id"),
+            "status": _val(StatusConvite.ENVIADO),
+            "criado_em": now,
+            "expira_em": now + timedelta(days=7),
+        }
+        with engine.begin() as conn:
+            new_id = conn.execute(convites.insert().returning(convites.c.id), valores).scalar_one()
+            row = conn.execute(select(convites).where(convites.c.id == new_id)).mappings().one()
+            return self._convite_row_to_dict(row)
+
+    def get_convite_by_token(self, token: str) -> Optional[Dict[str, Any]]:
+        with engine.begin() as conn:
+            self._expirar_convites_vencidos(conn)
+            row = conn.execute(select(convites).where(convites.c.token == token.strip())).mappings().first()
+            return self._convite_row_to_dict(row) if row else None
+
+    def get_convite_by_id(self, convite_id: int) -> Optional[Dict[str, Any]]:
+        with engine.begin() as conn:
+            self._expirar_convites_vencidos(conn)
+            row = conn.execute(select(convites).where(convites.c.id == convite_id)).mappings().first()
+            return self._convite_row_to_dict(row) if row else None
+
+    def list_convites(
+        self,
+        criado_por_id: Optional[int] = None,
+        status: Optional[StatusConvite] = None,
+    ) -> List[Dict[str, Any]]:
+        with engine.begin() as conn:
+            self._expirar_convites_vencidos(conn)
+            stmt = select(convites)
+            if criado_por_id is not None:
+                stmt = stmt.where(convites.c.criado_por_id == criado_por_id)
+            if status is not None:
+                stmt = stmt.where(convites.c.status == _val(status))
+            stmt = stmt.order_by(convites.c.id.desc())
+            rows = conn.execute(stmt).mappings().all()
+            return [self._convite_row_to_dict(r) for r in rows]
+
+    def cancelar_convite(self, convite_id: int) -> Optional[Dict[str, Any]]:
+        with engine.begin() as conn:
+            result = conn.execute(
+                update(convites).where(convites.c.id == convite_id).values(status=_val(StatusConvite.CANCELADO))
+            )
+            if result.rowcount == 0:
+                return None
+            row = conn.execute(select(convites).where(convites.c.id == convite_id)).mappings().one()
+            return self._convite_row_to_dict(row)
+
+    def reenviar_convite(self, convite_id: int) -> Optional[Dict[str, Any]]:
+        now = datetime.now(timezone.utc)
+        with engine.begin() as conn:
+            result = conn.execute(
+                update(convites)
+                .where(convites.c.id == convite_id)
+                .values(status=_val(StatusConvite.ENVIADO), expira_em=now + timedelta(days=7))
+            )
+            if result.rowcount == 0:
+                return None
+            row = conn.execute(select(convites).where(convites.c.id == convite_id)).mappings().one()
+            return self._convite_row_to_dict(row)
+
+    def marcar_convite_usado(self, token: str) -> bool:
+        with engine.begin() as conn:
+            result = conn.execute(
+                update(convites).where(convites.c.token == token.strip()).values(status=_val(StatusConvite.USADO))
+            )
+            return result.rowcount > 0
+
+    def create_usuario_via_convite(
+        self,
+        convite_token: str,
+        dados_cadastro: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        with engine.begin() as conn:
+            convite = conn.execute(
+                select(convites).where(convites.c.token == convite_token.strip())
+            ).mappings().first()
+            if not convite:
+                raise ValueError("Convite não encontrado.")
+
+            now = datetime.now(timezone.utc)
+            valores = {
+                "cpf": _clean_cpf(dados_cadastro["cpf"]),
+                "nome": convite["nome"],
+                "email": _clean_email(dados_cadastro["email"]),
+                "senha_hash": get_password_hash(dados_cadastro["senha"]),
+                "perfil": convite["perfil"],
+                "status": _val(StatusUsuario.PENDENTE),
+                "curso_id": convite.get("curso_id", 1),
+                "responsavel_id": convite.get("responsavel_id"),
+                "telefone": dados_cadastro.get("telefone"),
+                "data_nascimento": _parse_date(dados_cadastro.get("data_nascimento")),
+                "instituicao": dados_cadastro.get("instituicao"),
+                "formacao": dados_cadastro.get("formacao"),
+                "municipio_uf": dados_cadastro.get("municipio_uf"),
+                "tempo_graduacao_anos": dados_cadastro.get("tempo_graduacao_anos"),
+                "tempo_experiencia_infantil_anos": dados_cadastro.get("tempo_experiencia_infantil_anos"),
+                "escolaridade": _val(dados_cadastro.get("escolaridade")),
+                "qual_graduacao": dados_cadastro.get("qual_graduacao"),
+                "aceitou_termo_lgpd": dados_cadastro.get("aceitou_termo_lgpd", True),
+                "profissao": dados_cadastro.get("profissao", "Profissional de Saúde"),
+                "criado_em": now,
+            }
+            new_id = conn.execute(usuarios.insert().returning(usuarios.c.id), valores).scalar_one()
+            conn.execute(
+                update(convites)
+                .where(convites.c.token == convite_token.strip())
+                .values(status=_val(StatusConvite.USADO))
+            )
+            row = conn.execute(select(usuarios).where(usuarios.c.id == new_id)).mappings().one()
+            return self._build_usuario_dict(conn, row)
+
+    # --- Recuperação de senha ---
+
+    def create_password_reset_token(self, email: str) -> str:
+        clean = _clean_email(email)
+        token = f"reset-{uuid.uuid4().hex}"
+        now = datetime.now(timezone.utc)
+        with engine.begin() as conn:
+            conn.execute(
+                password_reset_tokens.insert(),
+                {"token": token, "email": clean, "expira_em": now + timedelta(hours=2), "usado": False},
+            )
+        return token
+
+    def verify_password_reset_token(self, token: str) -> Optional[str]:
+        with engine.connect() as conn:
+            row = conn.execute(
+                select(password_reset_tokens).where(password_reset_tokens.c.token == token.strip())
+            ).mappings().first()
+        if not row:
+            return None
+        now = datetime.now(timezone.utc)
+        if row["usado"] or row["expira_em"] < now:
+            return None
+        return row["email"]
+
+    def update_password_by_token(self, token: str, new_password_hash: str) -> bool:
+        email = self.verify_password_reset_token(token)
+        if not email:
+            return False
+        with engine.begin() as conn:
+            result = conn.execute(
+                update(usuarios).where(func.lower(usuarios.c.email) == email).values(senha_hash=new_password_hash)
+            )
+            if result.rowcount == 0:
+                return False
+            conn.execute(
+                update(password_reset_tokens)
+                .where(password_reset_tokens.c.token == token.strip())
+                .values(usado=True)
+            )
+        return True
+
+    # --- Dashboard ---
+
+    def get_dashboard(self, cpf: str) -> DashboardResponse:
+        clean = _clean_cpf(cpf)
+        with engine.connect() as conn:
+            user_row = conn.execute(select(usuarios.c.id).where(usuarios.c.cpf == clean)).first()
+            if user_row:
+                progresso_modulos = dict(
+                    conn.execute(
+                        select(progresso_usuario_modulo.c.modulo_id, progresso_usuario_modulo.c.percentual)
+                        .where(progresso_usuario_modulo.c.usuario_id == user_row.id)
+                    ).all()
+                )
+            else:
+                progresso_modulos = {1: 100, 2: 65, 3: 0, 4: 0}
+
+            modulos_rows = conn.execute(select(modulos).order_by(modulos.c.id)).mappings().all()
+
+            modulo_em_andamento = None
+            for m in modulos_rows:
+                p = progresso_modulos.get(m["id"], 0)
+                if 0 < p < 100:
+                    modulo_em_andamento = ModuloResumo(id=m["id"], titulo=m["titulo"], progresso_percentual=p)
+                    break
+            if not modulo_em_andamento:
+                for m in modulos_rows:
+                    p = progresso_modulos.get(m["id"], 0)
+                    if p < 100:
+                        modulo_em_andamento = ModuloResumo(id=m["id"], titulo=m["titulo"], progresso_percentual=p)
+                        break
+
+            now = datetime.now(timezone.utc)
+            eventos_rows = conn.execute(select(eventos_agenda).order_by(eventos_agenda.c.data_inicio)).mappings().all()
+            proximos = [e for e in eventos_rows if e["data_inicio"] >= now]
+            pe = proximos[0] if proximos else (eventos_rows[0] if eventos_rows else None)
+            proximo_encontro = None
+            if pe:
+                proximo_encontro = EncontroResumo(
+                    id=pe["id"], titulo=pe["titulo"], data_hora=pe["data_inicio"], link_acesso=pe.get("link_acesso")
+                )
+
+            total_p = sum(progresso_modulos.values())
+            media_p = int(total_p / len(modulos_rows)) if modulos_rows else 0
+
+            materiais_rows = conn.execute(select(materiais).order_by(materiais.c.id).limit(3)).mappings().all()
+            materiais_recentes = [
+                {
+                    "id": m["id"],
+                    "titulo": m["titulo"],
+                    "tipo": m["tipo"],
+                    "url_acesso": m["url_acesso"],
+                    "data_publicacao": m["data_publicacao"].isoformat(),
+                }
+                for m in materiais_rows
+            ]
+
+        return DashboardResponse(
+            modulo_em_andamento=modulo_em_andamento,
+            proximo_encontro=proximo_encontro,
+            progresso_geral_percentual=media_p,
+            total_pendencias=2,
+            materiais_recentes=materiais_recentes,
+        )
+
+    # --- Módulos ---
+
+    def get_modulos(self, cpf: str) -> List[ModuloResumo]:
+        clean = _clean_cpf(cpf)
+        with engine.connect() as conn:
+            user_row = conn.execute(select(usuarios.c.id).where(usuarios.c.cpf == clean)).first()
+            progresso_modulos: Dict[int, int] = {}
+            if user_row:
+                progresso_modulos = dict(
+                    conn.execute(
+                        select(progresso_usuario_modulo.c.modulo_id, progresso_usuario_modulo.c.percentual)
+                        .where(progresso_usuario_modulo.c.usuario_id == user_row.id)
+                    ).all()
+                )
+            modulos_rows = conn.execute(select(modulos).order_by(modulos.c.id)).mappings().all()
+        return [
+            ModuloResumo(id=m["id"], titulo=m["titulo"], progresso_percentual=progresso_modulos.get(m["id"], 0))
+            for m in modulos_rows
+        ]
+
+    def get_modulo_by_id(self, modulo_id: int) -> Optional[Dict[str, Any]]:
+        with engine.connect() as conn:
+            row = conn.execute(select(modulos).where(modulos.c.id == modulo_id)).mappings().first()
+        return dict(row) if row else None
+
+    # --- Agenda ---
+
+    def get_eventos_agenda(self, mes: int, ano: int) -> List[EventoAgenda]:
+        with engine.connect() as conn:
+            rows = conn.execute(select(eventos_agenda)).mappings().all()
+        resultado = [
+            EventoAgenda(
+                id=r["id"], titulo=r["titulo"], descricao=r.get("descricao"),
+                data_inicio=r["data_inicio"], data_fim=r["data_fim"], tipo=r["tipo"],
+            )
+            for r in rows
+            if r["data_inicio"].month == mes and r["data_inicio"].year == ano
+        ]
+        resultado.sort(key=lambda x: x.data_inicio)
+        return resultado
+
+    # --- Materiais ---
+
+    def get_materiais(
+        self,
+        busca: Optional[str] = None,
+        tipo: Optional[TipoMaterial] = None,
+    ) -> List[MaterialResponse]:
+        def _strip_accents(text: str) -> str:
+            return "".join(
+                c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn"
+            ).lower()
+
+        stmt = select(materiais)
+        if tipo is not None:
+            stmt = stmt.where(materiais.c.tipo == _val(tipo))
+        with engine.connect() as conn:
+            rows = conn.execute(stmt).mappings().all()
+
+        resultado = []
+        for m in rows:
+            if busca:
+                if _strip_accents(busca.strip()) not in _strip_accents(m["titulo"]):
+                    continue
+            resultado.append(
+                MaterialResponse(
+                    id=m["id"], titulo=m["titulo"], tipo=m["tipo"], url_acesso=m["url_acesso"],
+                    data_publicacao=m["data_publicacao"], modulo_associado_id=m.get("modulo_associado_id"),
+                )
+            )
+        return resultado
+
+    # --- Avaliações & Tentativas ---
+
+    def get_tentativas(self, cpf: str, modulo_id: int) -> List[Dict[str, Any]]:
+        clean = _clean_cpf(cpf)
+        with engine.connect() as conn:
+            user_row = conn.execute(select(usuarios.c.id).where(usuarios.c.cpf == clean)).first()
+            if not user_row:
+                return []
+            rows = conn.execute(
+                select(tentativas)
+                .where(tentativas.c.usuario_id == user_row.id, tentativas.c.modulo_id == modulo_id)
+                .order_by(tentativas.c.numero)
+            ).mappings().all()
+        return [
+            {"numero": r["numero"], "nota": float(r["nota"]), "aprovado": r["aprovado"], "data_hora": r["data_hora"]}
+            for r in rows
+        ]
+
+    def registrar_tentativa(
+        self,
+        cpf: str,
+        modulo_id: int,
+        nota: float,
+        aprovado: bool,
+    ) -> Dict[str, Any]:
+        clean = _clean_cpf(cpf)
+        now = datetime.now(timezone.utc)
+        with engine.begin() as conn:
+            user_id = conn.execute(select(usuarios.c.id).where(usuarios.c.cpf == clean)).scalar_one()
+            numero_atual = conn.execute(
+                select(func.count()).select_from(tentativas)
+                .where(tentativas.c.usuario_id == user_id, tentativas.c.modulo_id == modulo_id)
+            ).scalar_one()
+            numero = numero_atual + 1
+            conn.execute(
+                tentativas.insert(),
+                {
+                    "usuario_id": user_id, "modulo_id": modulo_id, "numero": numero,
+                    "nota": float(nota), "aprovado": bool(aprovado), "data_hora": now,
+                },
+            )
+            if aprovado:
+                upsert = pg_insert(progresso_usuario_modulo).values(
+                    usuario_id=user_id, modulo_id=modulo_id, percentual=100
+                )
+                conn.execute(
+                    upsert.on_conflict_do_update(
+                        index_elements=["usuario_id", "modulo_id"], set_={"percentual": 100}
+                    )
+                )
+        return {"numero": numero, "nota": float(nota), "aprovado": bool(aprovado), "data_hora": now}
+
+    # --- Certificados ---
+
+    def emitir_certificado(
+        self,
+        cpf: str,
+        modulo_id: int,
+        titulo: str,
+        aluno_nome: str,
+    ) -> Dict[str, Any]:
+        clean = _clean_cpf(cpf)
+        now = datetime.now(timezone.utc)
+        validade = now + timedelta(days=730)
+        raw_seed = f"{clean}:{modulo_id}:{now.isoformat()}:{uuid.uuid4()}"
+        codigo_validacao = f"CST-{hashlib.sha256(raw_seed.encode('utf-8')).hexdigest().upper()[:16]}"
+        with engine.begin() as conn:
+            user_id = conn.execute(select(usuarios.c.id).where(usuarios.c.cpf == clean)).scalar_one()
+            conn.execute(
+                certificados.insert(),
+                {
+                    "codigo_validacao": codigo_validacao, "titulo": titulo, "usuario_id": user_id,
+                    "data_emissao": now, "data_validade": validade, "valido_por_meses": 24,
+                },
+            )
+        return {
+            "codigo_validacao": codigo_validacao, "titulo": titulo, "aluno_cpf": clean, "aluno_nome": aluno_nome,
+            "data_emissao": now, "data_validade": validade, "valido_por_meses": 24,
+            "link_autenticidade": f"https://cst-saude.gov.br/certificados/validar?codigo={codigo_validacao}",
+        }
+
+    def get_certificado_por_codigo(self, codigo: str) -> Optional[Dict[str, Any]]:
+        cod = codigo.strip().upper()
+        with engine.connect() as conn:
+            row = conn.execute(
+                select(certificados, usuarios.c.cpf.label("aluno_cpf"), usuarios.c.nome.label("aluno_nome"))
+                .select_from(certificados.join(usuarios, certificados.c.usuario_id == usuarios.c.id))
+                .where(certificados.c.codigo_validacao == cod)
+            ).mappings().first()
+        if not row:
+            return None
+        d = dict(row)
+        d["link_autenticidade"] = f"https://cst-saude.gov.br/certificados/validar?codigo={d['codigo_validacao']}"
+        return d
+
+    def liberar_tentativas_tutoria(self, cpf: str, modulo_id: int) -> None:
+        clean = _clean_cpf(cpf)
+        with engine.begin() as conn:
+            user_row = conn.execute(select(usuarios.c.id).where(usuarios.c.cpf == clean)).first()
+            if not user_row:
+                return
+            conn.execute(
+                delete(tentativas).where(tentativas.c.usuario_id == user_row.id, tentativas.c.modulo_id == modulo_id)
+            )
+
+    # --- Solicitações de certificação ---
+
+    def _select_solicitacoes(self):
+        return (
+            select(
+                solicitacoes_certificacao,
+                usuarios.c.nome.label("usuario_nome"),
+                usuarios.c.perfil.label("usuario_perfil"),
+                modulos.c.titulo.label("modulo_titulo"),
+            )
+            .select_from(
+                solicitacoes_certificacao
+                .join(usuarios, solicitacoes_certificacao.c.usuario_id == usuarios.c.id)
+                .join(modulos, solicitacoes_certificacao.c.modulo_id == modulos.c.id)
+            )
+        )
+
+    def _build_solicitacao_dict(self, conn, row) -> Dict[str, Any]:
+        d = dict(row)
+        d["nota"] = float(d["nota"])
+        codigo = d.pop("codigo_validacao", None)
+        d["certificado"] = None
+        if codigo:
+            cert_row = conn.execute(
+                select(certificados, usuarios.c.cpf.label("aluno_cpf"), usuarios.c.nome.label("aluno_nome"))
+                .select_from(certificados.join(usuarios, certificados.c.usuario_id == usuarios.c.id))
+                .where(certificados.c.codigo_validacao == codigo)
+            ).mappings().first()
+            if cert_row:
+                cert = dict(cert_row)
+                cert["link_autenticidade"] = f"https://cst-saude.gov.br/certificados/validar?codigo={cert['codigo_validacao']}"
+                d["certificado"] = cert
+        return d
+
+    def criar_solicitacao_certificacao(
+        self,
+        usuario_id: int,
+        usuario_nome: str,
+        usuario_perfil: str,
+        responsavel_id: Optional[int],
+        modulo_id: int,
+        modulo_titulo: str,
+        nota: float,
+    ) -> Dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        with engine.begin() as conn:
+            new_id = conn.execute(
+                solicitacoes_certificacao.insert().returning(solicitacoes_certificacao.c.id),
+                {
+                    "usuario_id": usuario_id, "responsavel_id": responsavel_id, "modulo_id": modulo_id,
+                    "nota": nota, "status": "aguardando_aprovacao", "criado_em": now,
+                },
+            ).scalar_one()
+            row = conn.execute(
+                self._select_solicitacoes().where(solicitacoes_certificacao.c.id == new_id)
+            ).mappings().one()
+            return self._build_solicitacao_dict(conn, row)
+
+    def get_solicitacao_certificacao_by_id(self, solicitacao_id: int) -> Optional[Dict[str, Any]]:
+        with engine.connect() as conn:
+            row = conn.execute(
+                self._select_solicitacoes().where(solicitacoes_certificacao.c.id == solicitacao_id)
+            ).mappings().first()
+            return self._build_solicitacao_dict(conn, row) if row else None
+
+    def list_solicitacoes_certificacao(
+        self,
+        filtro_ids: Optional[List[int]] = None,
+        status: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        stmt = self._select_solicitacoes()
+        if filtro_ids is not None:
+            stmt = stmt.where(solicitacoes_certificacao.c.usuario_id.in_(filtro_ids))
+        if status is not None:
+            stmt = stmt.where(solicitacoes_certificacao.c.status == status)
+        stmt = stmt.order_by(solicitacoes_certificacao.c.criado_em.desc())
+        with engine.connect() as conn:
+            rows = conn.execute(stmt).mappings().all()
+            return [self._build_solicitacao_dict(conn, r) for r in rows]
+
+    def decidir_solicitacao_certificacao(
+        self,
+        solicitacao_id: int,
+        novo_status: str,
+        decisor_id: int,
+        certificado: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        now = datetime.now(timezone.utc)
+        with engine.begin() as conn:
+            valores: Dict[str, Any] = {"status": novo_status, "decidido_por_id": decisor_id, "decidido_em": now}
+            if certificado is not None:
+                valores["codigo_validacao"] = certificado["codigo_validacao"]
+            result = conn.execute(
+                update(solicitacoes_certificacao)
+                .where(solicitacoes_certificacao.c.id == solicitacao_id)
+                .values(**valores)
+            )
+            if result.rowcount == 0:
+                return None
+            row = conn.execute(
+                self._select_solicitacoes().where(solicitacoes_certificacao.c.id == solicitacao_id)
+            ).mappings().one()
+            return self._build_solicitacao_dict(conn, row)
+
+
 # Instância singleton do repositório em memória
 in_memory_repository = InMemoryMockRepository()
+
+# Instância singleton do repositório real (Postgres/Supabase) — stateless, seguro reusar.
+postgres_repository = PostgresRepository()

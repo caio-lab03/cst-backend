@@ -10,7 +10,7 @@ from fastapi.security import OAuth2PasswordBearer
 
 from app.core.config import settings
 from app.core.security import decode_access_token
-from app.db.repository import BaseRepository, in_memory_repository
+from app.db.repository import BaseRepository, in_memory_repository, postgres_repository
 
 # Esquema de autenticação OAuth2 com Bearer Token
 oauth2_scheme = OAuth2PasswordBearer(
@@ -22,11 +22,11 @@ oauth2_scheme = OAuth2PasswordBearer(
 def get_repository() -> BaseRepository:
     """Provedor de dependência para a camada de repositório de dados.
 
-    Atualmente injeta o InMemoryMockRepository. Quando o banco de dados
-    PostgreSQL for integrado, bastará alterar este retorno para uma instância
-    de PostgresRepository(session).
+    USE_MOCK_REPOSITORY=true no .env troca para o mock em memória (útil para
+    testar localmente sem acesso de rede ao Postgres). Padrão: PostgresRepository
+    (Supabase). test_api.py sempre sobrescreve via app.dependency_overrides.
     """
-    return in_memory_repository
+    return in_memory_repository if settings.USE_MOCK_REPOSITORY else postgres_repository
 
 
 def get_current_user(
