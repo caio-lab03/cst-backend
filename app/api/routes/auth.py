@@ -93,21 +93,7 @@ def registro(
         )
 
     novo_usuario = repo.create_user(usuario_in.model_dump())
-    return UsuarioResponse(
-        id=novo_usuario["id"],
-        cpf=novo_usuario["cpf"],
-        nome=novo_usuario["nome"],
-        email=novo_usuario["email"],
-        perfil=novo_usuario.get("perfil"),
-        etapa_instrutor=novo_usuario.get("etapa_instrutor"),
-        status=novo_usuario.get("status"),
-        curso_id=novo_usuario.get("curso_id"),
-        responsavel_id=novo_usuario.get("responsavel_id"),
-        responsavel_nome=novo_usuario.get("responsavel_nome"),
-        telefone=novo_usuario.get("telefone"),
-        profissao=novo_usuario.get("profissao"),
-        criado_em=novo_usuario["criado_em"],
-    )
+    return UsuarioResponse(**novo_usuario)
 
 
 @router.get(
@@ -119,29 +105,7 @@ def registro(
 def obter_usuario_logado(
     current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> UsuarioResponse:
-    return UsuarioResponse(
-        id=current_user["id"],
-        cpf=current_user["cpf"],
-        nome=current_user["nome"],
-        email=current_user["email"],
-        perfil=current_user.get("perfil"),
-        etapa_instrutor=current_user.get("etapa_instrutor"),
-        status=current_user.get("status"),
-        curso_id=current_user.get("curso_id"),
-        responsavel_id=current_user.get("responsavel_id"),
-        responsavel_nome=current_user.get("responsavel_nome"),
-        telefone=current_user.get("telefone"),
-        instituicao=current_user.get("instituicao"),
-        formacao=current_user.get("formacao"),
-        municipio_uf=current_user.get("municipio_uf"),
-        tempo_graduacao_anos=current_user.get("tempo_graduacao_anos"),
-        tempo_experiencia_infantil_anos=current_user.get("tempo_experiencia_infantil_anos"),
-        escolaridade=current_user.get("escolaridade"),
-        qual_graduacao=current_user.get("qual_graduacao"),
-        aceitou_termo_lgpd=current_user.get("aceitou_termo_lgpd", True),
-        profissao=current_user.get("profissao"),
-        criado_em=current_user["criado_em"],
-    )
+    return UsuarioResponse(**current_user)
 
 
 @router.post(

@@ -1,8 +1,13 @@
 """Contratos Pydantic para Gestão de Usuários, RBAC, Convites e Perfil."""
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Any, Dict, List, Literal, Optional, get_args
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+
+UF = Literal[
+    "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS", "MG", "PA",
+    "PB", "PR", "PE", "PI", "RJ", "RN", "RS", "RO", "RR", "SC", "SP", "SE", "TO",
+]
 
 
 class PerfilUsuario(str, Enum):
@@ -72,6 +77,8 @@ class UsuarioResponse(BaseModel):
     instituicao: Optional[str] = Field(default=None, description="Instituição de atuação")
     formacao: Optional[str] = Field(default=None, description="Área de formação")
     municipio_uf: Optional[str] = Field(default=None, description="Município e UF")
+    estado: Optional[str] = Field(default=None, description="UF de vínculo com o programa")
+    progresso_modulos: Dict[int, int] = Field(default_factory=dict, exclude=True)
     tempo_graduacao_anos: Optional[int] = Field(default=None, description="Anos desde a graduação")
     tempo_experiencia_infantil_anos: Optional[int] = Field(default=None, description="Anos de experiência infantil")
     escolaridade: Optional[EscolaridadeEnum] = Field(default=None, description="Nível de escolaridade")
@@ -81,6 +88,20 @@ class UsuarioResponse(BaseModel):
     criado_em: datetime = Field(..., description="Data de criação do cadastro")
 
     model_config = ConfigDict(from_attributes=True)
+
+    @model_validator(mode="after")
+    def _estado_pelo_municipio(self) -> "UsuarioResponse":
+        """Cadastros anteriores ao campo `estado` usam a UF informada em município/UF."""
+        uf = (self.municipio_uf or "").rpartition("/")[2].strip().upper()
+        if not self.estado and uf in get_args(UF):
+            self.estado = uf
+        return self
+
+    @computed_field(description="Média de conclusão dos módulos da trilha")
+    @property
+    def progresso_percentual(self) -> int:
+        valores = self.progresso_modulos.values()
+        return sum(valores) // len(valores) if valores else 0
 
 
 class ConviteCriarRequest(BaseModel):
@@ -97,6 +118,7 @@ class ConviteCriarRequest(BaseModel):
     perfil: PerfilUsuario = Field(..., description="Perfil a ser atribuído", examples=[PerfilUsuario.FACILITADOR])
     curso_id: Optional[int] = Field(default=1, description="Curso associado")
     responsavel_id: Optional[int] = Field(default=None, description="ID do superior responsável (opcional se inferido)")
+    estado: Optional[UF] = Field(default=None, description="UF de vínculo com o programa")
 
 
 class ConviteResponse(BaseModel):
@@ -111,6 +133,7 @@ class ConviteResponse(BaseModel):
     curso_id: Optional[int] = Field(default=None, description="ID do curso")
     responsavel_id: Optional[int] = Field(default=None, description="ID do responsável")
     criado_por_id: Optional[int] = Field(default=None, description="ID do usuário que gerou o convite")
+    estado: Optional[str] = Field(default=None, description="UF de vínculo com o programa")
     status: StatusConvite = Field(..., description="Situação do convite")
     criado_em: datetime = Field(..., description="Momento da criação")
     expira_em: datetime = Field(..., description="Data limite de uso")
@@ -126,6 +149,7 @@ class ConviteItemImportacao(BaseModel):
     perfil: PerfilUsuario
     curso_id: Optional[int] = Field(default=1)
     responsavel_id: Optional[int] = Field(default=None)
+    estado: Optional[UF] = Field(default=None)
 
 
 class ImportarConvitesRequest(BaseModel):
@@ -185,6 +209,7 @@ class UsuarioCriarDiretoRequest(BaseModel):
     cpf: str = Field(..., min_length=11, max_length=14)
     senha: str = Field(..., min_length=6, description="Senha provisória de acesso")
     perfil: PerfilUsuario = Field(..., description="Restrito a gestor, coordenador, secretario ou supervisor")
+    estado: Optional[UF] = Field(default=None, description="UF de vínculo com o programa")
     telefone: Optional[str] = Field(default=None)
     instituicao: Optional[str] = Field(default=None)
     formacao: Optional[str] = Field(default=None)

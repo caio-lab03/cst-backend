@@ -806,6 +806,7 @@ class InMemoryMockRepository(BaseRepository):
             "instituicao": user_data.get("instituicao"),
             "formacao": user_data.get("formacao"),
             "municipio_uf": user_data.get("municipio_uf"),
+            "estado": user_data.get("estado"),
             "tempo_graduacao_anos": user_data.get("tempo_graduacao_anos"),
             "tempo_experiencia_infantil_anos": user_data.get("tempo_experiencia_infantil_anos"),
             "escolaridade": user_data.get("escolaridade"),
@@ -904,6 +905,7 @@ class InMemoryMockRepository(BaseRepository):
             "curso_id": convite_data.get("curso_id", 1),
             "responsavel_id": convite_data.get("responsavel_id"),
             "criado_por_id": convite_data.get("criado_por_id"),
+            "estado": convite_data.get("estado"),
             "status": StatusConvite.ENVIADO,
             "criado_em": now,
             "expira_em": expira_em,
@@ -1019,6 +1021,7 @@ class InMemoryMockRepository(BaseRepository):
             "instituicao": dados_cadastro.get("instituicao"),
             "formacao": dados_cadastro.get("formacao"),
             "municipio_uf": dados_cadastro.get("municipio_uf"),
+            "estado": convite.get("estado"),
             "tempo_graduacao_anos": dados_cadastro.get("tempo_graduacao_anos"),
             "tempo_experiencia_infantil_anos": dados_cadastro.get("tempo_experiencia_infantil_anos"),
             "escolaridade": dados_cadastro.get("escolaridade"),
@@ -1393,10 +1396,16 @@ class PostgresRepository(BaseRepository):
                 select(usuarios.c.nome).where(usuarios.c.id == d["responsavel_id"])
             ).scalar_one_or_none()
         d["responsavel_nome"] = responsavel_nome
+        # Módulo sem linha de progresso vem como 0: sem isso a média do usuário sairia inflada.
         d["progresso_modulos"] = dict(
             conn.execute(
-                select(progresso_usuario_modulo.c.modulo_id, progresso_usuario_modulo.c.percentual)
-                .where(progresso_usuario_modulo.c.usuario_id == d["id"])
+                select(modulos.c.id, func.coalesce(progresso_usuario_modulo.c.percentual, 0)).select_from(
+                    modulos.outerjoin(
+                        progresso_usuario_modulo,
+                        (progresso_usuario_modulo.c.modulo_id == modulos.c.id)
+                        & (progresso_usuario_modulo.c.usuario_id == d["id"]),
+                    )
+                )
             ).all()
         )
         if d.get("data_nascimento") is not None:
@@ -1438,6 +1447,7 @@ class PostgresRepository(BaseRepository):
             "instituicao": user_data.get("instituicao"),
             "formacao": user_data.get("formacao"),
             "municipio_uf": user_data.get("municipio_uf"),
+            "estado": user_data.get("estado"),
             "tempo_graduacao_anos": user_data.get("tempo_graduacao_anos"),
             "tempo_experiencia_infantil_anos": user_data.get("tempo_experiencia_infantil_anos"),
             "escolaridade": _val(user_data.get("escolaridade")),
@@ -1549,6 +1559,7 @@ class PostgresRepository(BaseRepository):
             "curso_id": convite_data.get("curso_id", 1),
             "responsavel_id": convite_data.get("responsavel_id"),
             "criado_por_id": convite_data.get("criado_por_id"),
+            "estado": convite_data.get("estado"),
             "status": _val(StatusConvite.ENVIADO),
             "criado_em": now,
             "expira_em": now + timedelta(days=7),
@@ -1643,6 +1654,7 @@ class PostgresRepository(BaseRepository):
                 "instituicao": dados_cadastro.get("instituicao"),
                 "formacao": dados_cadastro.get("formacao"),
                 "municipio_uf": dados_cadastro.get("municipio_uf"),
+                "estado": convite.get("estado"),
                 "tempo_graduacao_anos": dados_cadastro.get("tempo_graduacao_anos"),
                 "tempo_experiencia_infantil_anos": dados_cadastro.get("tempo_experiencia_infantil_anos"),
                 "escolaridade": _val(dados_cadastro.get("escolaridade")),

@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 from main import app
 from app.api.deps import get_repository
 from app.db.repository import in_memory_repository
+from app.schemas.usuarios import UsuarioResponse
 
 # A suíte roda contra o mock em memória (instância única, estado persiste entre
 # requisições) — rápida, isolada e sem depender do Postgres/Supabase real, que
@@ -618,6 +619,31 @@ def run_tests():
     )
     assert r_criar_direto_negado.status_code == 403
     print("   ✓ Coordenador impedido de cadastrar direto — só o Gestor pode (HTTP 403)")
+
+    # 10.7 Estado (UF) e progresso na listagem de usuários
+    convite_uf = {"nome": "Pessoa RN", "email": "pessoa.rn@saude.gov.br", "cpf": "15915915955", "perfil": "instrutor"}
+    r_uf_invalida = client.post("/api/v1/usuarios/convites/novo", json={**convite_uf, "estado": "XX"}, headers=h_sup)
+    assert r_uf_invalida.status_code == 422
+    r_uf = client.post("/api/v1/usuarios/convites/novo", json={**convite_uf, "estado": "RN"}, headers=h_sup)
+    assert r_uf.status_code == 201 and r_uf.json()["estado"] == "RN"
+    r_cad_uf = client.post(
+        f"/api/v1/convite/{r_uf.json()['token']}/cadastro",
+        json={"cpf": "15915915955", "email": "pessoa.rn@saude.gov.br", "senha": "123456",
+              "aceitou_termo_lgpd": True, "municipio_uf": "Recife/PE"},
+    )
+    # O Estado do convite (vínculo) prevalece sobre a UF de residência.
+    assert r_cad_uf.status_code == 201 and r_cad_uf.json()["estado"] == "RN", r_cad_uf.text
+    assert r_cad_uf.json()["progresso_percentual"] == 0
+    assert "progresso_modulos" not in r_cad_uf.json()
+    convites_gestor = client.get("/api/v1/usuarios/convites", headers=h_gest).json()
+    assert any(c["email"] == "pessoa.rn@saude.gov.br" for c in convites_gestor), "Gestor deve ver convites de todos"
+    lista = {u["email"]: u for u in client.get("/api/v1/usuarios", headers=h_gest).json()}
+    assert lista["fernando.costa@saude.gov.br"]["progresso_percentual"] == 12  # (50+0+0+0)/4
+
+    base = {"id": 1, "cpf": "1", "nome": "A", "email": "a@a.co", "criado_em": "2026-01-01T00:00:00Z"}
+    assert UsuarioResponse(**base, municipio_uf="Natal/rn").estado == "RN"
+    assert UsuarioResponse(**base, municipio_uf="Natal").estado is None
+    print("   ✓ Estado vem do convite (ou da UF do cadastro) e progresso sai na listagem")
 
     print("\n=================================================================")
     print(">>> TODOS OS TESTES (ANTIGOS E NOVOS) PASSARAM COM 100% SUCESSO! <<<")

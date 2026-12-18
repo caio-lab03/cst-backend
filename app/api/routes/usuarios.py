@@ -183,7 +183,7 @@ def listar_convites(
     current_user: Dict[str, Any] = Depends(get_current_user),
     repo: BaseRepository = Depends(get_repository),
 ) -> List[ConviteResponse]:
-    perfil = str(current_user.get("perfil", "")).lower()
+    perfil = _val(current_user.get("perfil", ""))
 
     if perfil in _PERFIS_VISAO_GLOBAL:
         convites = repo.list_convites(criado_por_id=None, status=status)
@@ -208,7 +208,7 @@ def cancelar_convite(
     if not convite:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Convite não encontrado.")
 
-    perfil = str(current_user.get("perfil", "")).lower()
+    perfil = _val(current_user.get("perfil", ""))
     if perfil not in _PERFIS_VISAO_GLOBAL:
         if convite.get("criado_por_id") != current_user["id"]:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão para cancelar este convite.")
@@ -232,7 +232,7 @@ def reenviar_convite(
     if not convite:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Convite não encontrado.")
 
-    perfil = str(current_user.get("perfil", "")).lower()
+    perfil = _val(current_user.get("perfil", ""))
     if perfil not in _PERFIS_VISAO_GLOBAL:
         if convite.get("criado_por_id") != current_user["id"]:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão para reenviar este convite.")
