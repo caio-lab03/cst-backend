@@ -645,6 +645,26 @@ def run_tests():
     assert UsuarioResponse(**base, municipio_uf="Natal").estado is None
     print("   ✓ Estado vem do convite (ou da UF do cadastro) e progresso sai na listagem")
 
+    # 10.8 Instrutor convidado começa em formação e só vira formador na validação final
+    novo = r_cad_uf.json()
+    assert novo["etapa_instrutor"] == "formacao"
+    client.post(f"/api/v1/usuarios/{novo['id']}/decisao", json={"decisao": "aprovar"}, headers=h_sup)
+    t_novo = client.post("/api/v1/auth/login", json={"email": "pessoa.rn@saude.gov.br", "senha": "123456"}).json()
+    h_novo = {"Authorization": f"Bearer {t_novo['access_token']}"}
+    convite_fac = {"nome": "Fac Novo", "email": "fac.novo@saude.gov.br", "cpf": "15915915966", "perfil": "facilitador"}
+    assert client.post("/api/v1/usuarios/convites/novo", json=convite_fac, headers=h_novo).status_code == 403
+
+    sol = client.post("/api/v1/avaliacoes/4/submeter", json={"nota": 90}, headers=h_novo).json()["solicitacao_certificacao"]
+    url_decisao = f"/api/v1/avaliacoes/certificacoes/{sol['id']}/decisao"
+    etapa = lambda: client.get("/api/v1/auth/me", headers=h_novo).json()["etapa_instrutor"]
+    assert client.post(url_decisao, json={"decisao": "aprovar"}, headers=h_sup).json()["status"] == "aguardando_validacao"
+    assert etapa() == "formacao", "1ª aprovação não pode promover"
+    assert client.post(url_decisao, json={"decisao": "aprovar"}, headers=h_coord).json()["status"] == "emitido"
+    assert etapa() == "formador"
+    assert client.post("/api/v1/usuarios/convites/novo", json=convite_fac, headers=h_novo).status_code == 201
+    assert len(client.get("/api/v1/avaliacoes/certificacoes/minhas", headers=h_novo).json()) == 1
+    print("   ✓ Instrutor convidado entra em formação e vira formador só após a validação da certificação")
+
     print("\n=================================================================")
     print(">>> TODOS OS TESTES (ANTIGOS E NOVOS) PASSARAM COM 100% SUCESSO! <<<")
     print("=================================================================")

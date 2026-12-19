@@ -11,6 +11,7 @@ from app.schemas.avaliacoes import (
     SubmissaoAvaliacaoResponse,
     TentativaResponse,
 )
+from app.schemas.usuarios import EtapaInstrutor
 
 LIMITE_TENTATIVAS = 3
 NOTA_MINIMA_APROVACAO = 70.0
@@ -155,7 +156,8 @@ def decidir_solicitacao_certificacao(
     para Facilitador, Supervisor para Instrutor (Gestor/Coordenador/Secretário
     podem substituir, por terem visão global).
     2ª instância (aguardando_validacao): só a Coordenação (Gestor, Coordenador
-    ou Secretário) valida — e é aí que o certificado é de fato emitido.
+    ou Secretário) valida — e é aí que o certificado é de fato emitido e o
+    Instrutor em formação passa a formador.
     """
     sol = repo.get_solicitacao_certificacao_by_id(solicitacao_id)
     if not sol:
@@ -201,6 +203,9 @@ def decidir_solicitacao_certificacao(
         titulo=titulo_cert,
         aluno_nome=sol["usuario_nome"],
     )
+    # Antes de marcar como emitida: se a promoção falhar, a solicitação segue pendente e pode ser repetida.
+    if sol["usuario_perfil"] == "instrutor":
+        repo.update_usuario_perfil(sol["usuario_id"], {"etapa_instrutor": EtapaInstrutor.FORMADOR.value})
     atualizado = repo.decidir_solicitacao_certificacao(solicitacao_id, "emitido", decisor_id, certificado=dados_cert)
     assert atualizado is not None
     return SolicitacaoCertificacaoResponse(**atualizado)

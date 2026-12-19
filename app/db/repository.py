@@ -1012,6 +1012,8 @@ class InMemoryMockRepository(BaseRepository):
             "email": clean_email,
             "senha_hash": get_password_hash(dados_cadastro["senha"]),
             "perfil": convite["perfil"],
+            # Instrutor entra como aluno; vira formador quando a certificação é validada.
+            "etapa_instrutor": EtapaInstrutor.FORMACAO if convite["perfil"] == "instrutor" else None,
             "status": StatusUsuario.PENDENTE,  # Conforme regra: status pendente aguardando aprovação
             "curso_id": convite.get("curso_id", 1),
             "responsavel_id": convite.get("responsavel_id"),
@@ -1646,6 +1648,8 @@ class PostgresRepository(BaseRepository):
                 "email": _clean_email(dados_cadastro["email"]),
                 "senha_hash": get_password_hash(dados_cadastro["senha"]),
                 "perfil": convite["perfil"],
+                # Instrutor entra como aluno; vira formador quando a certificação é validada.
+                "etapa_instrutor": EtapaInstrutor.FORMACAO.value if convite["perfil"] == "instrutor" else None,
                 "status": _val(StatusUsuario.PENDENTE),
                 "curso_id": convite.get("curso_id", 1),
                 "responsavel_id": convite.get("responsavel_id"),
