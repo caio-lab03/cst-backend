@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 import unicodedata
 import uuid
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, true, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.security import get_password_hash
@@ -1390,29 +1390,42 @@ class PostgresRepository(BaseRepository):
 
     # --- Usuários ---
 
-    def _build_usuario_dict(self, conn, row) -> Dict[str, Any]:
-        d = dict(row)
-        responsavel_nome = None
-        if d.get("responsavel_id") is not None:
-            responsavel_nome = conn.execute(
-                select(usuarios.c.nome).where(usuarios.c.id == d["responsavel_id"])
-            ).scalar_one_or_none()
-        d["responsavel_nome"] = responsavel_nome
+    def _build_usuarios(self, conn, rows) -> List[Dict[str, Any]]:
+        """Completa as linhas com nome do responsável e progresso, em 2 consultas para a lista toda."""
+        if not rows:
+            return []
+        ids = [r["id"] for r in rows]
+        responsaveis = {r["responsavel_id"] for r in rows if r["responsavel_id"] is not None}
+        nomes = dict(
+            conn.execute(select(usuarios.c.id, usuarios.c.nome).where(usuarios.c.id.in_(responsaveis))).all()
+        ) if responsaveis else {}
         # Módulo sem linha de progresso vem como 0: sem isso a média do usuário sairia inflada.
-        d["progresso_modulos"] = dict(
-            conn.execute(
-                select(modulos.c.id, func.coalesce(progresso_usuario_modulo.c.percentual, 0)).select_from(
-                    modulos.outerjoin(
-                        progresso_usuario_modulo,
-                        (progresso_usuario_modulo.c.modulo_id == modulos.c.id)
-                        & (progresso_usuario_modulo.c.usuario_id == d["id"]),
-                    )
+        progresso: Dict[int, Dict[int, int]] = {i: {} for i in ids}
+        for usuario_id, modulo_id, percentual in conn.execute(
+            select(usuarios.c.id, modulos.c.id, func.coalesce(progresso_usuario_modulo.c.percentual, 0))
+            .select_from(
+                usuarios.join(modulos, true()).outerjoin(
+                    progresso_usuario_modulo,
+                    (progresso_usuario_modulo.c.modulo_id == modulos.c.id)
+                    & (progresso_usuario_modulo.c.usuario_id == usuarios.c.id),
                 )
-            ).all()
-        )
-        if d.get("data_nascimento") is not None:
-            d["data_nascimento"] = d["data_nascimento"].isoformat()
-        return d
+            )
+            .where(usuarios.c.id.in_(ids))
+        ):
+            progresso[usuario_id][modulo_id] = percentual
+
+        resultado = []
+        for row in rows:
+            d = dict(row)
+            d["responsavel_nome"] = nomes.get(d["responsavel_id"])
+            d["progresso_modulos"] = progresso[d["id"]]
+            if d.get("data_nascimento") is not None:
+                d["data_nascimento"] = d["data_nascimento"].isoformat()
+            resultado.append(d)
+        return resultado
+
+    def _build_usuario_dict(self, conn, row) -> Dict[str, Any]:
+        return self._build_usuarios(conn, [row])[0]
 
     def get_user_by_cpf(self, cpf: str) -> Optional[Dict[str, Any]]:
         clean = _clean_cpf(cpf)
@@ -1479,12 +1492,12 @@ class PostgresRepository(BaseRepository):
         stmt = stmt.order_by(usuarios.c.id)
         with engine.connect() as conn:
             rows = conn.execute(stmt).mappings().all()
-            return [self._build_usuario_dict(conn, r) for r in rows]
+            return self._build_usuarios(conn, rows)
 
     def get_usuarios_subordinados(self, usuario_id: int) -> List[Dict[str, Any]]:
         with engine.connect() as conn:
             rows = conn.execute(select(usuarios).where(usuarios.c.responsavel_id == usuario_id)).mappings().all()
-            return [self._build_usuario_dict(conn, r) for r in rows]
+            return self._build_usuarios(conn, rows)
 
     def update_usuario_status(
         self,
