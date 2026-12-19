@@ -21,6 +21,7 @@ Valida todos os fluxos:
 from fastapi.testclient import TestClient
 from main import app
 from app.api.deps import get_repository
+from app.core.config import settings
 from app.db.repository import in_memory_repository
 from app.schemas.usuarios import UsuarioResponse
 
@@ -28,6 +29,8 @@ from app.schemas.usuarios import UsuarioResponse
 # requisições) — rápida, isolada e sem depender do Postgres/Supabase real, que
 # é o que get_repository() injeta em produção.
 app.dependency_overrides[get_repository] = lambda: in_memory_repository
+
+settings.RESEND_API_KEY = ""  # a suíte nunca envia e-mail de verdade
 
 client = TestClient(app)
 
@@ -376,6 +379,14 @@ def run_tests():
     r_esq_ok = client.post("/api/v1/auth/esqueci-senha", json={"email": "carlos.silva@saude.gov.br"})
     assert r_esq_ok.status_code == 200
     assert "instruções para redefinição" in r_esq_ok.json()["mensagem"]
+
+    # Com banco real, o token de redefinição nunca sai na resposta, mesmo sem envio de e-mail
+    mock_original = settings.USE_MOCK_REPOSITORY
+    settings.USE_MOCK_REPOSITORY = False
+    r_esq_prod = client.post("/api/v1/auth/esqueci-senha", json={"email": "carlos.silva@saude.gov.br"})
+    settings.USE_MOCK_REPOSITORY = mock_original
+    assert r_esq_prod.status_code == 200
+    assert r_esq_prod.json()["token_debug"] is None
 
     r_esq_inex = client.post("/api/v1/auth/esqueci-senha", json={"email": "naoexiste@saude.gov.br"})
     assert r_esq_inex.status_code == 200

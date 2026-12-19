@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     USE_MOCK_REPOSITORY: bool = False
 
     # E-mail transacional (Resend) — convites e redefinição de senha.
-    # Vazio = não envia e-mail de verdade (fallback de dev: token/link só na resposta da API).
+    # Vazio = não envia e-mail de verdade (o token de redefinição só aparece na resposta da API com USE_MOCK_REPOSITORY=true).
     RESEND_API_KEY: str = ""
     EMAIL_FROM: str = "Plataforma CST <onboarding@resend.dev>"
     FRONTEND_URL: str = "http://localhost:3000"

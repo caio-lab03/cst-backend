@@ -109,9 +109,9 @@ def esqueci_senha(
 
     return {
         "mensagem": "Se o e-mail informado estiver cadastrado em nossa base, você receberá um link com as instruções para redefinição de senha.",
-        # Só expõe o token quando não há envio real de e-mail (fallback de dev/teste);
-        # com Resend configurado, o token nunca aparece na resposta da API.
-        "token_debug": None if email_enviado else token_gerado,
+        # Só com o repositório em memória (dev/teste): com banco real, devolver o token
+        # deixaria qualquer pessoa trocar a senha de outra conta.
+        "token_debug": token_gerado if settings.USE_MOCK_REPOSITORY and not email_enviado else None,
     }
 
 
