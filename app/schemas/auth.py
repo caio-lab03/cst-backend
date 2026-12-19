@@ -1,5 +1,4 @@
 from datetime import datetime
-from typing import Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -26,42 +25,6 @@ class LoginRequest(BaseModel):
     )
 
 
-class UsuarioRegistroRequest(BaseModel):
-    """Contrato de requisição para cadastro de novo usuário."""
-
-    cpf: str = Field(
-        ...,
-        min_length=11,
-        max_length=14,
-        description="CPF do usuário (com ou sem pontuação)",
-        examples=["12345678900"],
-    )
-    nome: str = Field(
-        ...,
-        min_length=2,
-        max_length=120,
-        description="Nome completo do profissional de saúde",
-        examples=["Ana Clara Souza"],
-    )
-    email: str = Field(
-        ...,
-        pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
-        description="Endereço de e-mail institucional ou pessoal",
-        examples=["ana.souza@saude.gov.br"],
-    )
-    senha: str = Field(
-        ...,
-        min_length=6,
-        description="Senha de acesso (mínimo de 6 caracteres)",
-        examples=["SenhaForte#2026"],
-    )
-    profissao: Optional[str] = Field(
-        default="Profissional de Saúde",
-        description="Profissão ou especialidade do usuário",
-        examples=["Enfermeira da Família", "Médico Generalista"],
-    )
-
-
 from app.schemas.usuarios import (
     EscolaridadeEnum,
     EsqueciSenhaRequest,
@@ -75,7 +38,6 @@ from app.schemas.usuarios import (
 __all__ = [
     "TokenResponse",
     "LoginRequest",
-    "UsuarioRegistroRequest",
     "UsuarioResponse",
     "PerfilUsuario",
     "StatusUsuario",

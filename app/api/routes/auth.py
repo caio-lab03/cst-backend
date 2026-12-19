@@ -13,7 +13,6 @@ from app.schemas.auth import (
     LoginRequest,
     RedefinirSenhaRequest,
     TokenResponse,
-    UsuarioRegistroRequest,
     UsuarioResponse,
 )
 from app.schemas.usuarios import StatusUsuario
@@ -72,28 +71,6 @@ def login(
 
     access_token = create_access_token(subject=user["email"])
     return TokenResponse(access_token=access_token, token_type="bearer")
-
-
-@router.post(
-    "/registro",
-    response_model=UsuarioResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="Cadastro de Usuário (Compatibilidade)",
-    description="Registra um profissional de saúde diretamente na plataforma caso o CPF ainda não exista.",
-)
-def registro(
-    usuario_in: UsuarioRegistroRequest,
-    repo: BaseRepository = Depends(get_repository),
-) -> UsuarioResponse:
-    existente = repo.get_user_by_cpf(usuario_in.cpf)
-    if existente:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="CPF já cadastrado na plataforma.",
-        )
-
-    novo_usuario = repo.create_user(usuario_in.model_dump())
-    return UsuarioResponse(**novo_usuario)
 
 
 @router.get(

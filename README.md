@@ -12,7 +12,7 @@ Backend em Python utilizando **FastAPI**, estruturado com base nos princípios d
 │   ├── api/
 │   │   ├── routes/              # Endpoints individuais da API
 │   │   │   ├── agenda.py        # GET /agenda (filtragem por mês/ano)
-│   │   │   ├── auth.py          # Login, registro, esqueci-senha e redefinir-senha
+│   │   │   ├── auth.py          # Login, esqueci-senha e redefinir-senha
 │   │   │   ├── avaliacoes.py    # POST /avaliacoes/{id}/submeter, GET /avaliacoes/certificados/{hash}
 │   │   │   ├── convites.py      # GET /convite/{token}, POST /convite/{token}/cadastro
 │   │   │   ├── dashboard.py     # GET /dashboard (resumo, próximo encontro, progresso)

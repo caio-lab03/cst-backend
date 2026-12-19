@@ -3,7 +3,6 @@ from app.schemas.agenda import AgendaMensalResponse, EventoAgenda
 from app.schemas.auth import (
     LoginRequest,
     TokenResponse,
-    UsuarioRegistroRequest,
     UsuarioResponse,
 )
 from app.schemas.avaliacoes import (
@@ -38,7 +37,6 @@ __all__ = [
     # Auth
     "TokenResponse",
     "LoginRequest",
-    "UsuarioRegistroRequest",
     "UsuarioResponse",
     "PerfilUsuario",
     "StatusUsuario",

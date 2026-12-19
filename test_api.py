@@ -103,23 +103,13 @@ def run_tests():
     token_instrutor = tokens["instrutor"]
     token_facilitador = tokens["facilitador"]
 
-    # 2.6 Cadastro direto (compatibilidade)
-    novo_user = {
-        "cpf": "99988877766",
-        "nome": "Dra. Beatriz Santos",
-        "email": "beatriz.santos@saude.gov.br",
-        "senha": "SenhaForte#2026",
-        "profissao": "Médica de Família",
-    }
-    r_reg = client.post("/api/v1/auth/registro", json=novo_user)
-    assert r_reg.status_code == 201
-    assert r_reg.json()["cpf"] == "99988877766"
-    print("   ✓ Cadastro direto (compatibilidade) realizado com status 201")
-
-    # Duplicidade
-    r_dup = client.post("/api/v1/auth/registro", json=novo_user)
-    assert r_dup.status_code == 400
-    print("   ✓ Rejeição de CPF duplicado com status 400")
+    # 2.6 Cadastro sem convite não existe
+    r_reg = client.post(
+        "/api/v1/auth/registro",
+        json={"cpf": "99988877766", "nome": "Sem Convite", "email": "sem.convite@saude.gov.br", "senha": "SenhaForte#2026"},
+    )
+    assert r_reg.status_code == 404
+    print("   ✓ Cadastro sem convite recusado (HTTP 404)")
 
     # -------------------------------------------------------------
     # 3. Fluxo de Convites e Regras de Permissão Hierárquica
