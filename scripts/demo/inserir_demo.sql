@@ -9,10 +9,12 @@ WHERE estado IS NULL
   AND email IN ('beatriz.lopes@saude.gov.br', 'carlos.silva@saude.gov.br',
                 'fernando.costa@saude.gov.br', 'juliana.costa@saude.gov.br');
 
+-- Sem ON COMMIT DROP: o Supabase pode acrescentar um ALTER TABLE (RLS) depois do COMMIT.
+DROP TABLE IF EXISTS pg_temp.demo;
 CREATE TEMP TABLE demo (
     n INT, nome TEXT, login TEXT, perfil TEXT, etapa TEXT, status TEXT, estado TEXT, responsavel TEXT,
     m1 INT, m2 INT, m3 INT, m4 INT
-) ON COMMIT DROP;
+);
 
 INSERT INTO demo VALUES
 -- Supervisores
